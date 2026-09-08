@@ -30,10 +30,13 @@ const {
 } = require("./db");
 const { sendTemplatedEmail, sendRawEmail } = require("./email.js");
 const app = express();
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 //const upload = multer({ dest: "uploads/" });
 const upload = multer({ storage: multer.memoryStorage() });
 const { Op } = require("sequelize");
-const { uploadToS3, getPresignedURL } = require("./util.js");
+const { uploadToS3, getPresignedURL, downloadFromS3 } = require("./util.js");
+const JSZip = require("jszip");
 const { v4: uuidv4 } = require("uuid");
 const fs = require("fs");
 const path = require("path");
@@ -723,7 +726,7 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
         );
 
         let newTasksToAssign = tasksToAssign.filter(
-          (t) => [784].includes(t.id) && !alreadyAssignedTasks.has(t.id),
+          (t) => [788].includes(t.id) && !alreadyAssignedTasks.has(t.id),
         );
 
         if (tasksToAssign.length === 0) return;
@@ -3509,6 +3512,604 @@ app.post("/migrate-candidate-form-configs", async (_req, res) => {
     message: "Migration started in background. Check server logs for progress.",
   });
 });
+
+// Form 927 schema — field definitions
+const FORM_927_SCHEMA = [
+  {
+    type: "dropdown",
+    label: "Product Name",
+    subText: "",
+    required: false,
+    instanceId: "L-0fA4k4IQtUXnpVdiO2p",
+    properties: {
+      options: [
+        "Commercial Vehicle Loan",
+        "Commercial Durable Loan",
+        "Gold Loan",
+        "Kisan Credit Card",
+        "Tractor Loan",
+        "Used Car Loan",
+        "Used Tractor Loan",
+        "XSELL PL",
+      ],
+      multiple: false,
+      placeholder: "",
+      defaultValue: "",
+    },
+    uniqueName: "L-0fA4k4IQtUXnpVdiO2p",
+  },
+  {
+    type: "dropdown",
+    label: "Product's SPOC Name",
+    subText: "",
+    required: false,
+    instanceId: "OdLV7UDZamC2drUQe3gWH",
+    properties: {
+      options: [
+        "Mitali Patil",
+        "Vikas Jha",
+        "Komal Desai",
+        "Sachin Thakur",
+        "Bunny Garg",
+        "Akshay",
+      ],
+      multiple: false,
+      placeholder: "",
+      defaultValue: "",
+    },
+    uniqueName: "OdLV7UDZamC2drUQe3gWH",
+  },
+  {
+    type: "dropdown",
+    label: "Product's SPOC Email ID ",
+    subText: "",
+    required: false,
+    instanceId: "Xe1ito3oBJ3kC6zwc53KC",
+    properties: {
+      options: [
+        "mitali.patil@idfcfirstbank.com",
+        "vikas,jha@idfcfirstbank.com",
+        "Komal.Desai@idfcfirstbank.com",
+        "sachin.thakur@idfcfirstbank.com",
+        "bunny.garg@idfcfirstbank.com",
+        "akshay.wadwalkar@idfcfirstbank.com",
+      ],
+      multiple: false,
+      placeholder: "",
+      defaultValue: "",
+    },
+    uniqueName: "Xe1ito3oBJ3kC6zwc53KC",
+  },
+  {
+    type: "dropdown",
+    label: "Product Type",
+    subText: "",
+    required: false,
+    instanceId: "P2taXOBHigwZilPna5nLy",
+    properties: {
+      options: ["Rural", "Urban"],
+      multiple: false,
+      placeholder: "",
+      defaultValue: "",
+    },
+    uniqueName: "P2taXOBHigwZilPna5nLy",
+  },
+];
+
+app.post("/import-form-927", upload.single("file"), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+
+  const workbook = xlsx.read(req.file.buffer, { type: "buffer" });
+  const rows = xlsx.utils.sheet_to_json(
+    workbook.Sheets[workbook.SheetNames[0]],
+  );
+
+  if (rows.length === 0)
+    return res.status(400).json({ error: "Excel file is empty" });
+
+  // Collect all employee codes from NEWEMPID column
+  const employeeCodes = [
+    ...new Set(rows.map((r) => String(r["NEWEMPID"]).trim())),
+  ];
+
+  const employees = await Employee.findAll({
+    where: {
+      employee_code: { [Op.in]: employeeCodes },
+      corporation_id: 3,
+      legal_entity_id: 1001,
+    },
+    attributes: ["employee_code", "candidate_id"],
+    raw: true,
+  });
+  const empMap = new Map(
+    employees.map((e) => [e.employee_code, e.candidate_id]),
+  );
+
+  const inserted = [],
+    updated = [],
+    skipped = [];
+
+  // Pre-fetch all existing form 927 records for these candidates in one query
+  const allCandidateIds = [...empMap.values()];
+  const existingRecords = await CandidateCustomFormConfig.findAll({
+    where: { candidate_id: { [Op.in]: allCandidateIds }, form_id: 927 },
+    attributes: ["id", "candidate_id", "data"],
+    raw: true,
+  });
+
+  const existingMap = new Map(
+    existingRecords.map((r) => [r.candidate_id, { id: r.id, data: r.data }]),
+  );
+
+  const BATCH_SIZE = 500;
+  const toInsert = [],
+    toUpdate = [];
+  const seenInExcel = new Set();
+
+  for (const row of rows) {
+    const empCode = String(row["NEWEMPID"] || "").trim();
+    const candidateId = empMap.get(empCode);
+
+    if (!candidateId) {
+      skipped.push({
+        NEWEMPID: empCode,
+        reason: "Employee not found in corp 3 / legal entity 1001",
+      });
+      continue;
+    }
+
+    if (seenInExcel.has(candidateId)) continue;
+    seenInExcel.add(candidateId);
+
+    const existing = existingMap.get(candidateId);
+
+    // Build all 4 fields from Excel (same logic for both insert and update)
+    const data = FORM_927_SCHEMA.map((field) => {
+      let value = null;
+      if (field.uniqueName === "L-0fA4k4IQtUXnpVdiO2p")
+        value = String(row["PRODUCT"] || "").trim() || null;
+      if (field.uniqueName === "P2taXOBHigwZilPna5nLy")
+        value = String(row["R/U"] || "").trim() || null;
+      if (field.uniqueName === "OdLV7UDZamC2drUQe3gWH")
+        value = String(row["SPOC"] || "").trim() || null;
+      if (field.uniqueName === "Xe1ito3oBJ3kC6zwc53KC")
+        value = String(row["EMAILID"] || "").trim() || null;
+      return { type: field.type, label: field.label, value, uniqueName: field.uniqueName };
+    });
+
+    if (existing) {
+      toUpdate.push({ id: existing.id, data, NEWEMPID: empCode, candidate_id: candidateId });
+    } else {
+      toInsert.push({ candidate_id: candidateId, form_id: 927, data, NEWEMPID: empCode });
+    }
+  }
+
+  // Batch updates — 500 at a time
+  for (let i = 0; i < toUpdate.length; i += BATCH_SIZE) {
+    const batch = toUpdate.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map((r) =>
+        CandidateCustomFormConfig.update(
+          { data: r.data },
+          { where: { id: r.id } },
+        ),
+      ),
+    );
+    updated.push(
+      ...batch.map((r) => ({
+        NEWEMPID: r.NEWEMPID,
+        candidate_id: r.candidate_id,
+      })),
+    );
+  }
+
+  // Batch inserts — 500 at a time
+  for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+    const batch = toInsert.slice(i, i + BATCH_SIZE);
+    await CandidateCustomFormConfig.bulkCreate(
+      batch.map((r) => ({
+        candidate_id: r.candidate_id,
+        form_id: 927,
+        data: r.data,
+      })),
+    );
+    inserted.push(
+      ...batch.map((r) => ({
+        NEWEMPID: r.NEWEMPID,
+        candidate_id: r.candidate_id,
+      })),
+    );
+  }
+
+  res.json({
+    message: "Form 927 import complete",
+    summary: {
+      total: rows.length,
+      inserted: inserted.length,
+      updated: updated.length,
+      skipped: skipped.length,
+    },
+    skipped,
+  });
+});
+
+const FORM_928_SCHEMA = [
+  {
+    type: "text",
+    label: "Old Employee Code",
+    subText: "",
+    required: false,
+    instanceId: "XGYvmUv3zxtC3zsYAKky0",
+    properties: {
+      maxLength: 50,
+      placeholder: "",
+    },
+    uniqueName: "old_employee_code",
+  },
+];
+
+app.post("/import-form-928", upload.single("file"), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+
+  const workbook = xlsx.read(req.file.buffer, { type: "buffer" });
+  const rows = xlsx.utils.sheet_to_json(
+    workbook.Sheets[workbook.SheetNames[0]],
+  );
+
+  if (rows.length === 0)
+    return res.status(400).json({ error: "Excel file is empty" });
+
+  // Collect all employee codes from NEWEMPID column
+  const employeeCodes = [
+    ...new Set(rows.map((r) => String(r["NEWEMPID"]).trim())),
+  ];
+
+  // Lookup candidate_id by employee_code — scoped to corp 3 / legal entity 1001
+  const employees = await Employee.findAll({
+    where: {
+      employee_code: { [Op.in]: employeeCodes },
+      corporation_id: 3,
+      legal_entity_id: 1001,
+    },
+    attributes: ["employee_code", "candidate_id"],
+    raw: true,
+  });
+  const empMap = new Map(
+    employees.map((e) => [e.employee_code, e.candidate_id]),
+  );
+
+  const inserted = [],
+    updated = [],
+    skipped = [];
+
+  // Pre-fetch all existing form 928 records for these candidates in one query
+  const allCandidateIds = [...empMap.values()];
+  const existingRecords = await CandidateCustomFormConfig.findAll({
+    where: { candidate_id: { [Op.in]: allCandidateIds }, form_id: 928 },
+    attributes: ["id", "candidate_id"],
+    raw: true,
+  });
+  const existingMap = new Map(
+    existingRecords.map((r) => [r.candidate_id, r.id]),
+  );
+
+  const BATCH_SIZE = 500;
+  const toInsert = [],
+    toUpdate = [];
+  const seenInExcel = new Set(); // track duplicates within the same file
+
+  for (const row of rows) {
+    const empCode = String(row["NEWEMPID"] || "").trim();
+    const candidateId = empMap.get(empCode);
+
+    if (!candidateId) {
+      skipped.push({
+        NEWEMPID: empCode,
+        reason: "Employee not found in corp 3 / legal entity 1001",
+      });
+      continue;
+    }
+
+    if (seenInExcel.has(candidateId)) continue; // skip duplicate rows for same candidate
+    seenInExcel.add(candidateId);
+
+    const data = FORM_928_SCHEMA.map((field) => {
+      let value = null;
+      if (field.uniqueName === "old_employee_code")
+        value = String(row["OLDEMPID"] || "").trim() || null;
+      return {
+        type: field.type,
+        label: field.label,
+        value,
+        uniqueName: field.uniqueName,
+      };
+    });
+
+    const existingId = existingMap.get(candidateId); // numeric id or undefined
+    if (existingId) {
+      toUpdate.push({
+        id: existingId,
+        data,
+        NEWEMPID: empCode,
+        candidate_id: candidateId,
+      });
+    } else {
+      toInsert.push({
+        candidate_id: candidateId,
+        form_id: 928,
+        data,
+        NEWEMPID: empCode,
+      });
+    }
+  }
+
+  // Batch updates — 500 at a time
+  for (let i = 0; i < toUpdate.length; i += BATCH_SIZE) {
+    const batch = toUpdate.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map((r) =>
+        CandidateCustomFormConfig.update(
+          { data: r.data },
+          { where: { id: r.id } },
+        ),
+      ),
+    );
+    updated.push(
+      ...batch.map((r) => ({
+        NEWEMPID: r.NEWEMPID,
+        candidate_id: r.candidate_id,
+      })),
+    );
+  }
+
+  // Batch inserts — 500 at a time
+  for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+    const batch = toInsert.slice(i, i + BATCH_SIZE);
+    await CandidateCustomFormConfig.bulkCreate(
+      batch.map((r) => ({
+        candidate_id: r.candidate_id,
+        form_id: 928,
+        data: r.data,
+      })),
+    );
+    inserted.push(
+      ...batch.map((r) => ({
+        NEWEMPID: r.NEWEMPID,
+        candidate_id: r.candidate_id,
+      })),
+    );
+  }
+
+  res.json({
+    message: "Form 928 import complete",
+    summary: {
+      total: rows.length,
+      inserted: inserted.length,
+      updated: updated.length,
+      skipped: skipped.length,
+    },
+    skipped,
+  });
+});
+
+app.post("/update-client-code", upload.single("file"), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+
+  const rows = xlsx.utils.sheet_to_json(
+    xlsx.read(req.file.buffer, { type: "buffer" }).Sheets[
+      xlsx.read(req.file.buffer, { type: "buffer" }).SheetNames[0]
+    ],
+  );
+
+  if (rows.length === 0)
+    return res.status(400).json({ error: "Excel file is empty" });
+
+  const updated = [],
+    skipped = [];
+  const BATCH_SIZE = 500;
+
+  // Validate rows first
+  const validRows = [];
+  for (const row of rows) {
+    const empCode = String(row["NEWEMPID"] || "").trim();
+    const clientCode = String(row["SOCODE"] || "").trim();
+    if (!empCode || !clientCode) {
+      skipped.push({ NEWEMPID: empCode, reason: "Missing NEWEMPID or SOCODE" });
+    } else {
+      validRows.push({ empCode, clientCode });
+    }
+  }
+
+  // Process in batches of 500
+  for (let i = 0; i < validRows.length; i += BATCH_SIZE) {
+    const batch = validRows.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(
+      batch.map(async ({ empCode, clientCode }) => {
+        const [count] = await Employee.update(
+          { client_code: clientCode },
+          {
+            where: {
+              employee_code: empCode,
+              corporation_id: 3,
+              legal_entity_id: 1001,
+            },
+          },
+        );
+        return { empCode, clientCode, count };
+      }),
+    );
+    for (const { empCode, clientCode, count } of results) {
+      if (count > 0)
+        updated.push({ NEWEMPID: empCode, client_code: clientCode });
+      else
+        skipped.push({
+          NEWEMPID: empCode,
+          reason: "Employee not found in corp 3 / legal entity 1001",
+        });
+    }
+  }
+
+  res.json({
+    message: "Client code update complete",
+    summary: {
+      total: rows.length,
+      updated: updated.length,
+      skipped: skipped.length,
+    },
+    skipped,
+  });
+});
+
+const sendOtpViaSms = async (phoneNumber, otp) => {
+  const cleanPhone = String(phoneNumber).replace(/^(\+91|91)/, "");
+  const message = `Welcome to Veytan HCM! Use OTP ${otp} to log in. Valid for 10 mins. - Buzzworks`;
+  const url = `http://pay4sms.in/sendsms/?token=${process.env.PAY4SMS_TOKEN}&credit=2&sender=${process.env.PAY4SMS_SENDER}&message=${encodeURIComponent(message)}&number=${cleanPhone}&templateid=${process.env.PAY4SMS_TEMPLATE_ID}`;
+  const response = await fetch(url);
+  const text = await response.text();
+  if (!response.ok) throw new Error(`SMS failed: ${text}`);
+  return text;
+};
+
+app.post("/send-otp-sms", async (req, res) => {
+  const { mobile } = req.body;
+  if (!mobile) return res.status(400).json({ error: "mobile is required" });
+
+  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+
+  try {
+    const sms_response = await sendOtpViaSms(mobile, otp);
+    res.json({ success: true, otp, mobile, sms_response });
+  } catch (err) {
+    console.error("[send-otp-sms] error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post(
+  "/download-referral-forms-zip",
+  upload.single("file"),
+  async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+
+    const rows = xlsx.utils.sheet_to_json(
+      xlsx.read(req.file.buffer, { type: "buffer" }).Sheets[
+        xlsx.read(req.file.buffer, { type: "buffer" }).SheetNames[0]
+      ],
+    );
+    if (rows.length === 0)
+      return res.status(400).json({ error: "Excel file is empty" });
+
+    // Step 1: get emp_ids from excel
+    const empIds = [
+      ...new Set(rows.map((r) => parseInt(r["emp_id"])).filter(Boolean)),
+    ];
+
+    // Step 2: fetch candidate_ids
+    const employees = await Employee.findAll({
+      where: { employee_id: { [Op.in]: empIds } },
+      attributes: ["employee_id", "candidate_id"],
+      raw: true,
+    });
+    const candidateToEmpMap = new Map(
+      employees.map((e) => [e.candidate_id, e.employee_id]),
+    );
+    const candidateIds = employees.map((e) => e.candidate_id);
+
+    // Step 3: fetch form 298 from candidate_custom_form_config
+    const formRecords = await CandidateCustomFormConfig.findAll({
+      where: { candidate_id: { [Op.in]: candidateIds }, form_id: 298 },
+      attributes: ["candidate_id", "data"],
+      raw: true,
+    });
+
+    const zip = new JSZip();
+    const skipped = [],
+      added = [];
+
+    // Step 4: for each record, find referal_form field, download from S3, add to zip
+    const BATCH_SIZE = 10; // limit concurrent S3 downloads
+    for (let i = 0; i < formRecords.length; i += BATCH_SIZE) {
+      const batch = formRecords.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        batch.map(async (record) => {
+          const empId = candidateToEmpMap.get(record.candidate_id);
+          const fields = Array.isArray(record.data) ? record.data : [];
+          const referralField = fields.find(
+            (f) => f.uniqueName === "referral_form",
+          );
+
+          if (!referralField?.value) {
+            skipped.push({
+              emp_id: empId,
+              candidate_id: record.candidate_id,
+              reason: "referal_form field missing or empty",
+            });
+            return;
+          }
+
+          // value can be array of file objects or a single object
+          const fileEntries = Array.isArray(referralField.value)
+            ? referralField.value
+            : [referralField.value];
+
+          for (const fileEntry of fileEntries) {
+            const s3Key = fileEntry.file_path || fileEntry.file_url;
+            if (!s3Key) {
+              skipped.push({
+                emp_id: empId,
+                reason: "No file_path in referal_form value",
+              });
+              continue;
+            }
+
+            try {
+              // Extract key if full URL was stored
+              const key = s3Key.startsWith("http")
+                ? new URL(s3Key).pathname.replace(/^\//, "")
+                : s3Key;
+
+              const buffer = await downloadFromS3(key);
+              const ext = path.extname(fileEntry.file_name || key) || ".pdf";
+              const zipFileName = `${empId}${ext}`;
+              zip.file(zipFileName, buffer);
+              added.push({ emp_id: empId, file: zipFileName });
+            } catch (err) {
+              skipped.push({
+                emp_id: empId,
+                reason: `S3 download failed: ${err.message}`,
+              });
+            }
+          }
+        }),
+      );
+    }
+
+    if (added.length === 0) {
+      return res
+        .status(404)
+        .json({ message: "No referral forms found", skipped });
+    }
+
+    // Step 5: generate ZIP, upload to S3, return presigned URL
+    const zipBuffer = await zip.generateAsync({
+      type: "nodebuffer",
+      compression: "DEFLATE",
+    });
+    const zipKey = `exports/referral_forms_${Date.now()}.zip`;
+    await uploadToS3(zipBuffer, zipKey, "application/zip");
+    const downloadUrl = await getPresignedURL(zipKey, 3600); // 1 hour expiry
+
+    console.log(
+      `[download-referral-forms-zip] added:${added.length} skipped:${skipped.length}`,
+    );
+    res.json({
+      message: "ZIP ready",
+      download_url: downloadUrl,
+      summary: { added: added.length, skipped: skipped.length },
+      skipped,
+    });
+  },
+);
 
 app.listen(3020, async () => {
   try {

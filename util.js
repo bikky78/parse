@@ -37,3 +37,9 @@ export const getPresignedURL = async (key, expiresIn = 900) => {
   const url = await s3.getSignedUrlPromise("getObject", params);
   return url;
 };
+
+export const downloadFromS3 = async (key) => {
+  const params = { Bucket: process.env.S3_BUCKET, Key: key };
+  const data = await s3.getObject(params).promise();
+  return data.Body; // Buffer
+};
