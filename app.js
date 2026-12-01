@@ -27,6 +27,7 @@ const {
   PanMasterProfile,
   BankMasterProfile,
   EducationDetailsProfile,
+  EmployeeInsuranceDetails,
 } = require("./db");
 const { sendTemplatedEmail, sendRawEmail } = require("./email.js");
 const app = express();
@@ -129,7 +130,7 @@ app.post("/create_user_excel", upload.single("file"), async (req, res) => {
         mobile_number: `+91${row["Contact Number"]}`,
         designation: "RM",
         role_id: [],
-        corporation_id: 1460,
+        corporation_id: 1,
         is_active: true,
         is_first_time_login: true,
         is_external: true,
@@ -602,22 +603,25 @@ app.post("/upload-documents", upload.single("file"), async (req, res) => {
   }
 });
 
-app.post("/task_assign", upload.single("file"), async (req, res) => {
+app.post("/task_assign", async (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ error: "No file uploaded" });
-    }
-    const workbook = xlsx.read(req.file.buffer, { type: "buffer" });
-    const sheetName = workbook.SheetNames[0];
-    const sheet = workbook.Sheets[sheetName];
-    const rows = xlsx.utils.sheet_to_json(sheet);
-    const employeeCodes = rows.map((row) =>
-      row["employee_code"].toString().trim(),
-    );
+    const candidateId = [
+      476387, 476667, 476757, 451283, 477101, 466711, 473348, 474104, 412453,
+      475222, 475764, 475385, 414126, 475870, 475873, 475652, 475763, 475765,
+      476022, 476024, 475939, 476050, 476041, 475890, 476026, 476112, 476068,
+      476119, 475378, 476114, 476130, 476200, 476196, 476052, 476198, 476165,
+      476151, 476266, 476182, 474296, 406778, 476033, 474653, 476243, 476118,
+      406199, 476248, 476216, 476354, 405427, 476103, 476063, 409066, 475709,
+      475965, 476030, 475762, 475881, 474598, 475725, 475577, 475669, 475591,
+      475600, 473424, 465866, 466318, 466156, 473681, 474616, 473959, 475377,
+      416954,
+    ];
     const employees = await Employee.findAll({
       where: {
-        corporation_id: 3,
-        employee_code: employeeCodes,
+        corporation_id: 1,
+        client_corp_id: 1460,
+        candidate_id: { [Op.in]: candidateId },
+        status: { [Op.ne]: "Inactive" },
       },
       attributes: [
         "employee_code",
@@ -627,6 +631,8 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
         "joining_date",
         "legal_entity_id",
         "sub_entity_id",
+        "client_le_id",
+        "client_sube_id",
         "corporation_id",
         "personal_email",
         "work_email",
@@ -636,8 +642,17 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
 
     const employeeMap = new Map();
     for (const emp of employees) {
-      employeeMap.set(emp.employee_code, emp);
+      employeeMap.set(emp.candidate_id, emp);
     }
+
+    const foundIds = new Set(employees.map((e) => e.candidate_id));
+    const candidateOnlyIds = [...new Set(candidateId)].filter(
+      (id) => !foundIds.has(id),
+    );
+    console.log(
+      `[task_assign] array:${candidateId.length} unique:${new Set(candidateId).size} employees_found:${employees.length} candidate_only:${candidateOnlyIds.length}`,
+      candidateOnlyIds,
+    );
 
     const candidateIds = employees.map((emp) => emp.candidate_id);
     const employeeTasks = await EmployeeTasksOnboarding.findAll({
@@ -659,7 +674,7 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
       where: {
         group: "onboarding",
         task_for: "Employee",
-        corporation_id: 3,
+        corporation_id: 1460,
         is_active: true,
       },
       raw: true,
@@ -694,18 +709,11 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
       raw: true,
     });
     let notprocessed = [];
-    for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-      const batch = rows.slice(i, i + BATCH_SIZE);
+    for (let i = 0; i < employees.length; i += BATCH_SIZE) {
+      const batch = employees.slice(i, i + BATCH_SIZE);
 
-      const promises = batch.map(async (row) => {
-        const emp = employeeMap.get(row["employee_code"].toString().trim());
-        if (!emp) {
-          notprocessed.push({
-            error: "employee data not found",
-            employee_code: row["employee_code"],
-          });
-          return;
-        }
+      const promises = batch.map(async (emp) => {
+        if (!emp) return;
 
         const sentEmailSet = new Set(emailLogs.map((e) => e.employee_id));
 
@@ -714,9 +722,9 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
             (config) =>
               config.task_id === t.id &&
               (config.all_entities ||
-                (config.legal_entity_id === emp.legal_entity_id &&
+                (config.legal_entity_id === emp.client_le_id &&
                   (!config.sub_entity_id ||
-                    config.sub_entity_id === emp.sub_entity_id))),
+                    config.sub_entity_id === emp.client_sube_id))),
           );
           return entityMatch;
         });
@@ -726,7 +734,9 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
         );
 
         let newTasksToAssign = tasksToAssign.filter(
-          (t) => [788].includes(t.id) && !alreadyAssignedTasks.has(t.id),
+          (t) =>
+            [804, 808, 809, 810, 805, 806, 807].includes(t.id) &&
+            !alreadyAssignedTasks.has(t.id),
         );
 
         if (tasksToAssign.length === 0) return;
@@ -748,11 +758,11 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
               bulkInsertTasks.push({
                 task_id: task.id,
                 assigned_to: emp.candidate_id,
-                due_date: "2026-08-10",
+                due_date: "2026-09-25",
               });
               taskTemplate.push({
                 name: task.name,
-                due_date: "2026-08-10",
+                due_date: "2026-09-25",
               });
             }
           }
@@ -763,8 +773,8 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
         }
 
         // Send email per employee
-        if (!sentEmailSet.has(emp.employee_id)) {
-          const legalEntityName = legalEntityMap.get(emp.legal_entity_id)?.name;
+        if (!sentEmailSet.has(emp.employee_id) && bulkInsertTasks.length > 0) {
+          const legalEntityName = legalEntityMap.get(emp.client_le_id)?.name;
 
           try {
             await sendTemplatedEmail(
@@ -786,6 +796,7 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
                 EmailTemplate.TASK_ASSIGNED_INVITATION_TO_EMPLOYEE,
               sent_at: today,
               status: "sent",
+              corporation_id: 1460,
             });
           } catch (err) {
             console.error(`Failed to send email to ${emp.first_name}`, err);
@@ -795,6 +806,7 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
                 EmailTemplate.TASK_ASSIGNED_INVITATION_TO_EMPLOYEE,
               sent_at: today,
               status: "failed",
+              corporation_id: 1460,
             });
           }
         }
@@ -806,6 +818,13 @@ app.post("/task_assign", upload.single("file"), async (req, res) => {
 
     res.json({
       message: "Data Processed Successfully",
+      summary: {
+        total_in_array: candidateId.length,
+        unique_in_array: new Set(candidateId).size,
+        employees_found: employees.length,
+        candidate_only_skipped: candidateOnlyIds.length,
+      },
+      candidate_only_ids: candidateOnlyIds,
       notProcessed: notprocessed,
     });
   } catch (err) {
@@ -3607,30 +3626,15 @@ app.post("/import-form-927", upload.single("file"), async (req, res) => {
   if (rows.length === 0)
     return res.status(400).json({ error: "Excel file is empty" });
 
-  // Collect all employee codes from NEWEMPID column
-  const employeeCodes = [
-    ...new Set(rows.map((r) => String(r["NEWEMPID"]).trim())),
-  ];
-
-  const employees = await Employee.findAll({
-    where: {
-      employee_code: { [Op.in]: employeeCodes },
-      corporation_id: 3,
-      legal_entity_id: 1001,
-    },
-    attributes: ["employee_code", "candidate_id"],
-    raw: true,
-  });
-  const empMap = new Map(
-    employees.map((e) => [e.employee_code, e.candidate_id]),
-  );
-
   const inserted = [],
     updated = [],
     skipped = [];
 
-  // Pre-fetch all existing form 927 records for these candidates in one query
-  const allCandidateIds = [...empMap.values()];
+  // candidate_id comes directly from Excel
+  const allCandidateIds = [
+    ...new Set(rows.map((r) => Number(r["candidate_id"])).filter(Boolean)),
+  ];
+
   const existingRecords = await CandidateCustomFormConfig.findAll({
     where: { candidate_id: { [Op.in]: allCandidateIds }, form_id: 927 },
     attributes: ["id", "candidate_id", "data"],
@@ -3647,13 +3651,12 @@ app.post("/import-form-927", upload.single("file"), async (req, res) => {
   const seenInExcel = new Set();
 
   for (const row of rows) {
-    const empCode = String(row["NEWEMPID"] || "").trim();
-    const candidateId = empMap.get(empCode);
+    const candidateId = Number(row["candidate_id"]);
 
     if (!candidateId) {
       skipped.push({
-        NEWEMPID: empCode,
-        reason: "Employee not found in corp 3 / legal entity 1001",
+        row: row["candidate_id"],
+        reason: "Missing or invalid candidate_id",
       });
       continue;
     }
@@ -3674,13 +3677,18 @@ app.post("/import-form-927", upload.single("file"), async (req, res) => {
         value = String(row["SPOC"] || "").trim() || null;
       if (field.uniqueName === "Xe1ito3oBJ3kC6zwc53KC")
         value = String(row["EMAILID"] || "").trim() || null;
-      return { type: field.type, label: field.label, value, uniqueName: field.uniqueName };
+      return {
+        type: field.type,
+        label: field.label,
+        value,
+        uniqueName: field.uniqueName,
+      };
     });
 
     if (existing) {
-      toUpdate.push({ id: existing.id, data, NEWEMPID: empCode, candidate_id: candidateId });
+      toUpdate.push({ id: existing.id, data, candidate_id: candidateId });
     } else {
-      toInsert.push({ candidate_id: candidateId, form_id: 927, data, NEWEMPID: empCode });
+      toInsert.push({ candidate_id: candidateId, form_id: 927, data });
     }
   }
 
@@ -3695,12 +3703,7 @@ app.post("/import-form-927", upload.single("file"), async (req, res) => {
         ),
       ),
     );
-    updated.push(
-      ...batch.map((r) => ({
-        NEWEMPID: r.NEWEMPID,
-        candidate_id: r.candidate_id,
-      })),
-    );
+    updated.push(...batch.map((r) => r.candidate_id));
   }
 
   // Batch inserts — 500 at a time
@@ -3713,12 +3716,7 @@ app.post("/import-form-927", upload.single("file"), async (req, res) => {
         data: r.data,
       })),
     );
-    inserted.push(
-      ...batch.map((r) => ({
-        NEWEMPID: r.NEWEMPID,
-        candidate_id: r.candidate_id,
-      })),
-    );
+    inserted.push(...batch.map((r) => r.candidate_id));
   }
 
   res.json({
@@ -3882,6 +3880,185 @@ app.post("/import-form-928", upload.single("file"), async (req, res) => {
 
   res.json({
     message: "Form 928 import complete",
+    summary: {
+      total: rows.length,
+      inserted: inserted.length,
+      updated: updated.length,
+      skipped: skipped.length,
+    },
+    skipped,
+  });
+});
+
+const FORM_965_SCHEMA = [
+  {
+    type: "text",
+    label: "Worksite",
+    subText: "",
+    required: false,
+    instanceId: "Cf2DVikhv9rWRQswByJ-S",
+    properties: { maxLength: 50, placeholder: "" },
+    uniqueName: "Cf2DVikhv9rWRQswByJ-S",
+    is_disabled: false,
+  },
+  {
+    type: "text",
+    label: "Cost Center",
+    subText: "",
+    required: false,
+    instanceId: "rGr6t2JdUkzVm-DgJi5Q9",
+    properties: { maxLength: 50, placeholder: "" },
+    uniqueName: "rGr6t2JdUkzVm-DgJi5Q9",
+    is_disabled: false,
+  },
+  {
+    type: "text",
+    label: "Business Unit",
+    subText: "",
+    required: false,
+    instanceId: "PnVGAaPcV5qV2USXssnyB",
+    properties: { maxLength: 50, placeholder: "" },
+    uniqueName: "PnVGAaPcV5qV2USXssnyB",
+    is_disabled: false,
+  },
+];
+
+// POST /import-form-965
+// Excel columns: employee_code, Worksite, Cost Center, Business Unit
+app.post("/import-form-965", upload.single("file"), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+
+  const workbook = xlsx.read(req.file.buffer, { type: "buffer" });
+  const rows = xlsx.utils.sheet_to_json(
+    workbook.Sheets[workbook.SheetNames[0]],
+  );
+  if (rows.length === 0)
+    return res.status(400).json({ error: "Excel file is empty" });
+
+  const employeeCodes = [
+    ...new Set(
+      rows.map((r) => String(r["employee_code"] || "").trim()).filter(Boolean),
+    ),
+  ];
+
+  const employees = await Employee.findAll({
+    where: {
+      employee_code: { [Op.in]: employeeCodes },
+      corporation_id: 1,
+      legal_entity_id: 189,
+      client_corp_id: null,
+      client_le_id: null,
+    },
+    attributes: ["employee_code", "candidate_id"],
+    raw: true,
+  });
+  const empMap = new Map(
+    employees.map((e) => [e.employee_code, e.candidate_id]),
+  );
+
+  const allCandidateIds = [...empMap.values()];
+  const existingRecords = await CandidateCustomFormConfig.findAll({
+    where: { candidate_id: { [Op.in]: allCandidateIds }, form_id: 965 },
+    attributes: ["id", "candidate_id"],
+    raw: true,
+  });
+  const existingMap = new Map(
+    existingRecords.map((r) => [r.candidate_id, r.id]),
+  );
+
+  const BATCH_SIZE = 500;
+  const toInsert = [],
+    toUpdate = [],
+    skipped = [],
+    inserted = [],
+    updated = [];
+  const seenInExcel = new Set();
+
+  for (const row of rows) {
+    const empCode = String(row["employee_code"] || "").trim();
+    const candidateId = empMap.get(empCode);
+
+    if (!candidateId) {
+      skipped.push({
+        employee_code: empCode,
+        reason: "Employee not found (corp 1 / legal entity 189)",
+      });
+      continue;
+    }
+    if (seenInExcel.has(candidateId)) continue;
+    seenInExcel.add(candidateId);
+
+    const data = FORM_965_SCHEMA.map((field) => {
+      let value = null;
+      if (field.uniqueName === "Cf2DVikhv9rWRQswByJ-S")
+        value = String(row["Work Site"] || "").trim() || null;
+      else if (field.uniqueName === "rGr6t2JdUkzVm-DgJi5Q9")
+        value = String(row["Cost Center"] || "").trim() || null;
+      else if (field.uniqueName === "PnVGAaPcV5qV2USXssnyB")
+        value = String(row["Business Unit"] || "").trim() || null;
+      return {
+        type: field.type,
+        label: field.label,
+        value,
+        uniqueName: field.uniqueName,
+      };
+    });
+
+    const existingId = existingMap.get(candidateId);
+    if (existingId) {
+      toUpdate.push({
+        id: existingId,
+        data,
+        employee_code: empCode,
+        candidate_id: candidateId,
+      });
+    } else {
+      toInsert.push({
+        candidate_id: candidateId,
+        form_id: 965,
+        data,
+        employee_code: empCode,
+      });
+    }
+  }
+
+  for (let i = 0; i < toUpdate.length; i += BATCH_SIZE) {
+    const batch = toUpdate.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map((r) =>
+        CandidateCustomFormConfig.update(
+          { data: r.data },
+          { where: { id: r.id } },
+        ),
+      ),
+    );
+    updated.push(
+      ...batch.map((r) => ({
+        employee_code: r.employee_code,
+        candidate_id: r.candidate_id,
+      })),
+    );
+  }
+
+  for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+    const batch = toInsert.slice(i, i + BATCH_SIZE);
+    await CandidateCustomFormConfig.bulkCreate(
+      batch.map((r) => ({
+        candidate_id: r.candidate_id,
+        form_id: 965,
+        data: r.data,
+      })),
+    );
+    inserted.push(
+      ...batch.map((r) => ({
+        employee_code: r.employee_code,
+        candidate_id: r.candidate_id,
+      })),
+    );
+  }
+
+  res.json({
+    message: "Form 965 import complete",
     summary: {
       total: rows.length,
       inserted: inserted.length,
@@ -4110,6 +4287,762 @@ app.post(
     });
   },
 );
+
+// POST /upload-referral-forms-zip
+// Accepts a ZIP where each file is named {employee_code}.pdf (or starts with employee_code)
+// Finds the employee (corporation_id=3), looks up form 298, and sets the Referral Form
+// field (uniqueName: Kkgx1LpWKeXTWGE4Igj5r) only when its current value is null.
+app.post(
+  "/upload-referral-forms-zip",
+  upload.single("file"),
+  async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+
+    const zip = await JSZip.loadAsync(req.file.buffer);
+    const fileEntries = Object.values(zip.files).filter((f) => !f.dir);
+
+    // Extract all employee codes from filenames
+    const empCodeSet = new Set(
+      fileEntries.map((f) => {
+        const base = f.name.split("/").pop(); // strip folder prefix
+        return base
+          .replace(/\.pdf$/i, "")
+          .split("_")[0]
+          .trim();
+      }),
+    );
+    const empCodes = [...empCodeSet];
+
+    // Lookup employees by code, corp 3
+    const employees = await Employee.findAll({
+      where: {
+        employee_code: { [Op.in]: empCodes },
+        corporation_id: 3,
+        legal_entity_id: 1001,
+      },
+      attributes: ["employee_code", "candidate_id"],
+      raw: true,
+    });
+    const empMap = new Map(
+      employees.map((e) => [e.employee_code, e.candidate_id]),
+    );
+
+    // Pre-fetch existing form 298 records for these candidates
+    const candidateIds = [...empMap.values()];
+    const formRecords = await CandidateCustomFormConfig.findAll({
+      where: { candidate_id: { [Op.in]: candidateIds }, form_id: 298 },
+      attributes: ["id", "candidate_id", "data"],
+      raw: true,
+    });
+    const formMap = new Map(formRecords.map((r) => [r.candidate_id, r]));
+
+    const updated = [],
+      skipped = [],
+      notFound = [];
+
+    for (const entry of fileEntries) {
+      const base = entry.name.split("/").pop();
+      const empCode = base
+        .replace(/\.pdf$/i, "")
+        .split("_")[0]
+        .trim();
+      const candidateId = empMap.get(empCode);
+
+      if (!candidateId) {
+        notFound.push({ file: base, reason: "Employee not found in corp 3" });
+        continue;
+      }
+
+      const formRecord = formMap.get(candidateId);
+      if (!formRecord) {
+        notFound.push({
+          file: base,
+          reason: "Form 298 record not found for candidate",
+        });
+        continue;
+      }
+
+      const dataArr = Array.isArray(formRecord.data) ? formRecord.data : [];
+      const referralField = dataArr.find(
+        (f) => f.uniqueName === "Kkgx1LpWKeXTWGE4Igj5r",
+      );
+
+      // Skip if referral form already has a value
+      if (
+        referralField &&
+        referralField.value !== null &&
+        referralField.value !== undefined
+      ) {
+        skipped.push({
+          file: base,
+          employee_code: empCode,
+          reason: "Referral form already filled",
+        });
+        continue;
+      }
+
+      // Upload the file to S3
+      const fileBuffer = Buffer.from(await entry.async("arraybuffer"));
+      const fileId = uuidv4();
+      const s3Key = `Custom_field/${fileId}.pdf`;
+      await uploadToS3(fileBuffer, s3Key, "application/pdf");
+      const fileUrl = `https://s3.ap-south-1.amazonaws.com/${process.env.S3_BUCKET}/${s3Key}`;
+
+      const fileObj = {
+        file_id: fileId,
+        file_url: fileUrl,
+        file_name: base,
+        file_path: s3Key,
+        file_size: fileBuffer.length,
+        file_type: "application/pdf",
+        presigned_url: fileUrl,
+        file_size_in_bytes: fileBuffer.length,
+      };
+
+      // Update the data array — set referral form field value
+      const updatedData = dataArr.map((f) => {
+        if (f.uniqueName === "Kkgx1LpWKeXTWGE4Igj5r") {
+          return { ...f, value: [fileObj] };
+        }
+        return f;
+      });
+      // If field didn't exist at all, add it
+      if (!dataArr.find((f) => f.uniqueName === "Kkgx1LpWKeXTWGE4Igj5r")) {
+        updatedData.push({
+          type: "attachment",
+          label: "Candidate Referral Form",
+          value: [fileObj],
+          uniqueName: "Kkgx1LpWKeXTWGE4Igj5r",
+        });
+      }
+
+      await CandidateCustomFormConfig.update(
+        { data: updatedData },
+        { where: { id: formRecord.id } },
+      );
+
+      updated.push({
+        file: base,
+        employee_code: empCode,
+        candidate_id: candidateId,
+      });
+    }
+
+    res.json({
+      message: "Upload complete",
+      summary: {
+        total_files: fileEntries.length,
+        updated: updated.length,
+        skipped: skipped.length,
+        not_found: notFound.length,
+      },
+      skipped,
+      not_found: notFound,
+    });
+  },
+);
+
+// task_id → form 298 uniqueName mapping
+const TASK_TO_UNIQUE_NAME = {
+  // 76: "umFLE8W_5pg8Fv9Iyk-Ss",
+  // 78: "Z_Lc_RZdbrida2AeZ75Kr",
+  // 43: "EljS6wC6CbLyBmWHGpXOT",
+  // 44: "sbRvewJCB897yFrI6yIyR",
+  // 45: "-tXaJUoC4FlqNq9hS0361",
+  // 77: "unhR9BcWm6G8od_0OYjV_",
+  // 373: "KEIKm4YiB06yd333CfUTB",
+  374: "Kkgx1LpWKeXTWGE4Igj5r",
+};
+const UNIQUE_NAME_TO_LABEL = {
+  // "umFLE8W_5pg8Fv9Iyk-Ss": "Gratuity Form F",
+  // Z_Lc_RZdbrida2AeZ75Kr: "CIBIL BGV Consent Form",
+  // EljS6wC6CbLyBmWHGpXOT: "EPF Composite Declaration Form 11",
+  // sbRvewJCB897yFrI6yIyR: "PF Nomination Form-2",
+  // "-tXaJUoC4FlqNq9hS0361": "ESIC Declaration Form",
+  // unhR9BcWm6G8od_0OYjV_: "CIBIL  Declaration Form",
+  // KEIKm4YiB06yd333CfUTB: "Application for Employment",
+  Kkgx1LpWKeXTWGE4Igj5r: "Candidate Referral Form",
+};
+const TASK_IDS = Object.keys(TASK_TO_UNIQUE_NAME).map(Number);
+
+const FORM_298_SNAPSHOT = {
+  id: 298,
+  fields: [
+    {
+      type: "attachment",
+      label: "Application for Employment ",
+      subText: "",
+      required: true,
+      instanceId: "KEIKm4YiB06yd333CfUTB",
+      properties: {
+        doc_type: "APPLICATION_FOR_EMPLOYMENT",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image", "Excel"],
+      },
+      uniqueName: "KEIKm4YiB06yd333CfUTB",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "CIBIL BGV Consent Form",
+      subText: "",
+      required: true,
+      instanceId: "Z_Lc_RZdbrida2AeZ75Kr",
+      properties: {
+        doc_type: "CIBIL_CONSENT",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image"],
+      },
+      uniqueName: "Z_Lc_RZdbrida2AeZ75Kr",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "EPF Composite Declaration Form 11",
+      subText: "",
+      required: true,
+      instanceId: "EljS6wC6CbLyBmWHGpXOT",
+      properties: {
+        doc_type: "EPF_CONPOSITE_DECLARATION_FORM",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image", "Excel"],
+      },
+      uniqueName: "EljS6wC6CbLyBmWHGpXOT",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "PF Nomination Form-2",
+      subText: "",
+      required: true,
+      instanceId: "sbRvewJCB897yFrI6yIyR",
+      properties: {
+        doc_type: "PF_NOMINATION_FORM",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image"],
+      },
+      uniqueName: "sbRvewJCB897yFrI6yIyR",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "ESIC Declaration Form",
+      subText: "",
+      required: true,
+      instanceId: "-tXaJUoC4FlqNq9hS0361",
+      properties: {
+        doc_type: "ESIC_DECLARATION",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image"],
+      },
+      uniqueName: "-tXaJUoC4FlqNq9hS0361",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "Gratuity Form F",
+      subText: "",
+      required: true,
+      instanceId: "umFLE8W_5pg8Fv9Iyk-Ss",
+      properties: {
+        doc_type: "GRATUITY_FORM",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image", "Word"],
+      },
+      uniqueName: "umFLE8W_5pg8Fv9Iyk-Ss",
+      is_disabled: false,
+    },
+    {
+      type: "dropdown",
+      label: "Candidate Type",
+      subText: "",
+      required: true,
+      instanceId: "ZIVrrwnz8B9uernQaOgvr",
+      properties: {
+        options: ["Fresher ", "Experienced"],
+        multiple: false,
+        placeholder: "",
+        defaultValue: "",
+      },
+      uniqueName: "ZIVrrwnz8B9uernQaOgvr",
+      is_disabled: false,
+    },
+    {
+      type: "dropdown",
+      label: "Experience Letter to be submitted within",
+      subText: "",
+      required: true,
+      instanceId: "P2oGJ8cSqehrneVv7Ua9X",
+      properties: {
+        options: ["30 days", "60 days", "NA"],
+        multiple: false,
+        placeholder: "",
+        defaultValue: "",
+      },
+      uniqueName: "P2oGJ8cSqehrneVv7Ua9X",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "Previous Company Experience Letter",
+      subText: "",
+      required: false,
+      instanceId: "fKJP11m6HNfETy_cON64r",
+      properties: {
+        doc_type: "PREVIOUS_ORG_EXPERIENCE_LETTER",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image"],
+      },
+      uniqueName: "fKJP11m6HNfETy_cON64r",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "Previous Company Payslips",
+      subText: "",
+      required: false,
+      instanceId: "KtGT09LfL4Q1ve4-yLVZT",
+      properties: {
+        doc_type: "PREVIOUS_ORG_PAYSLIPS",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image"],
+      },
+      uniqueName: "KtGT09LfL4Q1ve4-yLVZT",
+      is_disabled: false,
+    },
+    {
+      type: "text",
+      label: "Previous Company Name",
+      subText: "",
+      required: false,
+      instanceId: "UJVXP56CTv--7vKCBRVeS",
+      properties: { maxLength: 50, placeholder: "" },
+      uniqueName: "UJVXP56CTv--7vKCBRVeS",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "CIBIL  Declaration Form",
+      subText: "",
+      required: true,
+      instanceId: "unhR9BcWm6G8od_0OYjV_",
+      properties: {
+        doc_type: "CIBIL_DECLARATION_FORM",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image"],
+      },
+      uniqueName: "unhR9BcWm6G8od_0OYjV_",
+      is_disabled: false,
+    },
+    {
+      type: "text",
+      label: "CIBIL Score",
+      subText: "",
+      required: false,
+      instanceId: "GflZseQZlpC8AzPO45NTd",
+      properties: { maxLength: 50, placeholder: "" },
+      uniqueName: "GflZseQZlpC8AzPO45NTd",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "Other Documents",
+      subText: "",
+      required: true,
+      instanceId: "q0TShJ4CgAkgYoazfuVzP",
+      properties: { placeholder: "", acceptedFileTypes: ["PDF", "Image"] },
+      uniqueName: "q0TShJ4CgAkgYoazfuVzP",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "Candidate Referral Form",
+      subText: "",
+      required: true,
+      instanceId: "Kkgx1LpWKeXTWGE4Igj5r",
+      properties: { placeholder: "", acceptedFileTypes: [] },
+      uniqueName: "Kkgx1LpWKeXTWGE4Igj5r",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "Driving License",
+      subText: "",
+      required: false,
+      instanceId: "7GKC0hixL2tdONdoF9iTO",
+      properties: { placeholder: "", acceptedFileTypes: [] },
+      uniqueName: "7GKC0hixL2tdONdoF9iTO",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "FORM VII",
+      subText: "",
+      required: false,
+      instanceId: "EcVu-0NZGKI3GQs4ZeHYw",
+      properties: { placeholder: "", acceptedFileTypes: [] },
+      uniqueName: "EcVu-0NZGKI3GQs4ZeHYw",
+      is_disabled: false,
+    },
+    {
+      type: "attachment",
+      label: "Referral Form",
+      subText: "",
+      required: false,
+      instanceId: "bdvHyE0cuE3YQncMGITNB",
+      properties: {
+        doc_type: "REFFERAL_FORM",
+        placeholder: "",
+        acceptedFileTypes: ["PDF", "Image", "Word"],
+      },
+      uniqueName: "bdvHyE0cuE3YQncMGITNB",
+      is_disabled: true,
+    },
+  ],
+  heading: "Additional Documents",
+  created_by: null,
+  updated_by: null,
+  visible_to: [435, 203, 436, 434, 202, 204, 37, 1],
+  editable_by: [204, 434, 1, 202, 203, 435, 436, 37],
+  sub_heading: "",
+  display_screen: null,
+  form_created_at: "2025-06-23T05:46:00.070Z",
+  form_updated_at: "2026-09-30T17:29:20.293Z",
+};
+
+app.post("/migrate-task-attachments-to-form-298", async (req, res) => {
+  const testCandidateId = req.query.candidate_id
+    ? Number(req.query.candidate_id)
+    : null;
+
+  // 1. Read task response rows for the 8 task ids
+  let taskSql = `SELECT candidate_id, task_id, attachment
+                 FROM employee.employee_custom_task_response_profile
+                 WHERE task_id IN (${TASK_IDS.join(",")}) AND attachment IS NOT NULL`;
+  const taskReplacements = {};
+  if (testCandidateId) {
+    taskSql += ` AND candidate_id = :candidateId`;
+    taskReplacements.candidateId = testCandidateId;
+  }
+
+  const taskRows = await sequelize.query(taskSql, {
+    replacements: taskReplacements,
+    type: sequelize.QueryTypes.SELECT,
+  });
+
+  if (!taskRows.length)
+    return res.json({ message: "No task response rows found", updated: 0 });
+
+  // Group by candidate_id: { candidateId -> { taskId -> attachment[] } }
+  const byCandidate = new Map();
+  for (const row of taskRows) {
+    const cid = row.candidate_id;
+    if (!byCandidate.has(cid)) byCandidate.set(cid, {});
+    const attachments = Array.isArray(row.attachment) ? row.attachment : [];
+    if (attachments.length) byCandidate.get(cid)[row.task_id] = attachments;
+  }
+
+  const candidateIds = [...byCandidate.keys()];
+
+  // 2. Fetch existing form 298 records
+  const formRecords = await CandidateCustomFormConfig.findAll({
+    where: { candidate_id: { [Op.in]: candidateIds }, form_id: 298 },
+    attributes: ["id", "candidate_id", "data"],
+    raw: true,
+  });
+  const formMap = new Map(formRecords.map((r) => [r.candidate_id, r]));
+
+  const updated = [],
+    inserted = [],
+    skipped = [];
+  const BATCH_SIZE = 500;
+  const toUpdate = [],
+    toInsert = [];
+
+  for (const [candidateId, taskMap] of byCandidate) {
+    const formRecord = formMap.get(candidateId);
+    const dataArr = formRecord
+      ? [...(Array.isArray(formRecord.data) ? formRecord.data : [])]
+      : [];
+    const dataByKey = new Map(dataArr.map((f) => [f.uniqueName, f]));
+    let changed = false;
+
+    for (const [taskId, attachments] of Object.entries(taskMap)) {
+      const uniqueName = TASK_TO_UNIQUE_NAME[taskId];
+      if (!uniqueName) continue;
+
+      const existing = dataByKey.get(uniqueName);
+      // Skip if already has value
+      if (existing && existing.value !== null && existing.value !== undefined) {
+        skipped.push({
+          candidate_id: candidateId,
+          task_id: taskId,
+          uniqueName,
+          reason: "Already has value",
+        });
+        continue;
+      }
+
+      if (existing) {
+        existing.value = attachments;
+      } else {
+        dataArr.push({
+          type: "attachment",
+          label: UNIQUE_NAME_TO_LABEL[uniqueName] || uniqueName,
+          value: attachments,
+          uniqueName,
+        });
+      }
+      changed = true;
+    }
+
+    if (!changed) continue;
+
+    if (formRecord) {
+      toUpdate.push({
+        id: formRecord.id,
+        data: dataArr,
+        candidate_id: candidateId,
+      });
+    } else {
+      // No form 298 record — insert new one
+      toInsert.push({
+        candidate_id: candidateId,
+        form_id: 298,
+        data: dataArr,
+        form_snapshot: FORM_298_SNAPSHOT,
+      });
+    }
+  }
+
+  // Batch updates
+  for (let i = 0; i < toUpdate.length; i += BATCH_SIZE) {
+    const batch = toUpdate.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map((r) =>
+        CandidateCustomFormConfig.update(
+          { data: r.data },
+          { where: { id: r.id } },
+        ),
+      ),
+    );
+    updated.push(...batch.map((r) => r.candidate_id));
+  }
+
+  // Batch inserts
+  for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+    const batch = toInsert.slice(i, i + BATCH_SIZE);
+    await CandidateCustomFormConfig.bulkCreate(batch);
+    inserted.push(...batch.map((r) => r.candidate_id));
+  }
+
+  console.log(
+    `[migrate-task-attachments] updated:${updated.length} inserted:${inserted.length} skipped:${skipped.length}`,
+  );
+
+  res.json({
+    message: "Migration complete",
+    summary: {
+      task_rows_read: taskRows.length,
+      candidates_processed: byCandidate.size,
+      updated: updated.length,
+      inserted: inserted.length,
+      skipped: skipped.length,
+    },
+    skipped,
+  });
+});
+
+// POST /cleanup-ecard-duplicates
+// Removes duplicate file_name entries from ecard_document for Oriental Insurance records
+app.post("/cleanup-ecard-duplicates", async (req, res) => {
+  const records = await EmployeeInsuranceDetails.findAll({
+    where: {
+      insurer_name: "The Oriental Insurance Co. Ltd.",
+      active: true,
+    },
+    attributes: ["id", "employee_id", "ecard_document"],
+    raw: true,
+  });
+
+  const updated = [], skipped = [];
+
+  for (const record of records) {
+    const existing = Array.isArray(record.ecard_document) ? record.ecard_document : [];
+    if (existing.length === 0) continue;
+
+    const seen = new Set();
+    const deduped = [];
+    for (const doc of existing) {
+      if (!seen.has(doc.file_name)) {
+        seen.add(doc.file_name);
+        deduped.push(doc);
+      }
+    }
+
+    if (deduped.length === existing.length) {
+      skipped.push({ employee_id: record.employee_id, reason: "No duplicates found" });
+      continue;
+    }
+
+    await EmployeeInsuranceDetails.update(
+      { ecard_document: deduped },
+      { where: { id: record.id } },
+    );
+    updated.push({
+      employee_id: record.employee_id,
+      before: existing.length,
+      after: deduped.length,
+      removed: existing.length - deduped.length,
+    });
+  }
+
+  res.json({
+    message: "Ecard duplicate cleanup complete",
+    summary: { total_checked: records.length, updated: updated.length, skipped: skipped.length },
+    updated,
+  });
+});
+
+// POST /upload-ecard-zip
+// ZIP where each file is named {employee_code}_{anything}.pdf
+// Uploads file to S3, appends to ecard_document on employee_insurance_details
+// POST /upload-ecard-zip-reliance
+// Same ZIP logic but targets existing Reliance Insurance records only (update ecard, no insert)
+
+app.post("/upload-ecard-zip", upload.single("file"), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "No file uploaded" });
+
+  const zip = await JSZip.loadAsync(req.file.buffer);
+  const fileEntries = Object.values(zip.files).filter((f) => !f.dir);
+
+  // Extract all unique employee codes from filenames
+  const empCodeSet = new Set(
+    fileEntries.map((f) => f.name.split("/").pop().split("_")[0].trim()),
+  );
+  const empCodes = [...empCodeSet];
+
+  // Lookup employees — corp 3, legal entity 1001
+  const employees = await Employee.findAll({
+    where: {
+      employee_code: { [Op.in]: empCodes },
+      corporation_id: 1,
+      legal_entity_id: 189,
+      client_corp_id: 1460,
+      client_le_id: 1596,
+    },
+    attributes: [
+      "employee_code",
+      "employee_id",
+      "legal_entity_id",
+      "client_le_id",
+      "client_sube_id",
+      "sub_entity_id",
+    ],
+    raw: true,
+  });
+  const empMap = new Map(employees.map((e) => [e.employee_code, e]));
+
+  // Fetch existing insurance records for these employees
+  const employeeIds = employees.map((e) => e.employee_id);
+  const insuranceRecords = await EmployeeInsuranceDetails.findAll({
+    where: {
+      employee_id: { [Op.in]: employeeIds },
+      insurer_name: "The Oriental Insurance Co. Ltd.",
+      active: true,
+    },
+    attributes: ["id", "employee_id", "ecard_document"],
+    raw: true,
+  });
+  const insuranceMap = new Map(insuranceRecords.map((r) => [r.employee_id, r]));
+
+  const updated = [],
+    inserted = [],
+    notFound = [];
+
+  for (const entry of fileEntries) {
+    const base = entry.name.split("/").pop();
+    const nameParts = base.replace(/\.pdf$/i, "").split("_");
+    const empCode = nameParts[0].trim();
+    //const insuranceNo = nameParts.slice(2).join("_") || null;
+    const emp = empMap.get(empCode);
+
+    if (!emp) {
+      notFound.push({
+        file: base,
+        reason: "Employee not found (corp 1460, legal entity 1596)",
+      });
+      continue;
+    }
+
+    // Upload file to S3
+    const fileBuffer = Buffer.from(await entry.async("arraybuffer"));
+    const fileId = uuidv4();
+    const ext = base.split(".").pop().toLowerCase();
+    const s3Key = `Employee_Document/Professional_Documents/Insurance_Documents/Ecards/${fileId}.${ext}`;
+    const contentType = ext === "pdf" ? "application/pdf" : "image/jpeg";
+    await uploadToS3(fileBuffer, s3Key, contentType);
+    const fileUrl = `https://s3.ap-south-1.amazonaws.com/${process.env.S3_BUCKET}/${s3Key}`;
+
+    const fileObj = {
+      file_id: fileId,
+      file_url: fileUrl,
+      file_name: base,
+      file_path: s3Key,
+      file_size: fileBuffer.length / 1024,
+      file_type: contentType,
+      file_size_in_bytes: fileBuffer.length,
+    };
+
+    const insuranceRecord = insuranceMap.get(emp.employee_id);
+
+    const newRecord = {
+      employee_id: emp.employee_id,
+      legal_entity_id: emp.client_le_id,
+      sub_entity_id: emp.client_sube_id,
+      insurance_no: null,
+      ecard_document: [fileObj],
+      validity_from: "2026-11-19",
+      validity_to: "2027-11-18",
+      insurer_name: "The Oriental Insurance Co. Ltd.",
+      active: true,
+    };
+
+    if (insuranceRecord) {
+      const existing = Array.isArray(insuranceRecord.ecard_document)
+        ? insuranceRecord.ecard_document
+        : [];
+      const newDocs = [fileObj, ...existing];
+      await EmployeeInsuranceDetails.update(
+        { ecard_document: newDocs },
+        { where: { id: insuranceRecord.id } },
+      );
+      updated.push({
+        file: base,
+        employee_code: empCode,
+        employee_id: emp.employee_id,
+      });
+    } else {
+      await EmployeeInsuranceDetails.create(newRecord);
+      inserted.push({
+        file: base,
+        employee_code: empCode,
+        employee_id: emp.employee_id,
+      });
+    }
+  }
+
+  res.json({
+    message: "Upload complete",
+    summary: {
+      total_files: fileEntries.length,
+      updated: updated.length,
+      inserted: inserted.length,
+      not_found: notFound.length,
+    },
+    not_found: notFound,
+  });
+});
 
 app.listen(3020, async () => {
   try {

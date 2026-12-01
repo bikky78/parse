@@ -130,6 +130,10 @@ const EmailLogs = sequelize.define(
       type: DataTypes.STRING,
       allowNull: true,
     },
+    corporation_id: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+    },
   },
   {
     tableName: "email_logs",
@@ -875,7 +879,11 @@ const EducationDetailsProfile = sequelize.define(
     created_by: { type: DataTypes.INTEGER, allowNull: true },
     updated_by: { type: DataTypes.INTEGER, allowNull: true },
   },
-  { tableName: "education_details_profile", schema: "global", timestamps: true },
+  {
+    tableName: "education_details_profile",
+    schema: "global",
+    timestamps: true,
+  },
 );
 
 const CandidateDetails = sequelize.define(
@@ -885,7 +893,10 @@ const CandidateDetails = sequelize.define(
     first_name: { type: DataTypes.STRING, allowNull: true },
     last_name: { type: DataTypes.STRING, allowNull: true },
     corporation_id: { type: DataTypes.INTEGER, allowNull: true },
-    additional_form: { type: DataTypes.ARRAY(DataTypes.JSONB), allowNull: true },
+    additional_form: {
+      type: DataTypes.ARRAY(DataTypes.JSONB),
+      allowNull: true,
+    },
   },
   {
     tableName: "candidates",
@@ -913,6 +924,28 @@ const FormMaster = sequelize.define(
   },
 );
 
+const EmployeeInsuranceDetails = sequelize.define(
+  "EmployeeInsuranceDetails",
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    legal_entity_id: { type: DataTypes.INTEGER },
+    sub_entity_id: { type: DataTypes.INTEGER },
+    employee_id: { type: DataTypes.INTEGER },
+    policy_type: { type: DataTypes.STRING },
+    insurer_name: { type: DataTypes.STRING },
+    insurance_no: { type: DataTypes.STRING },
+    coverage_type: { type: DataTypes.STRING },
+    validity_from: { type: DataTypes.DATEONLY },
+    validity_to: { type: DataTypes.DATEONLY },
+    insured_value: { type: DataTypes.STRING },
+    ecard_document: { type: DataTypes.ARRAY(DataTypes.JSONB) },
+    created_by: { type: DataTypes.INTEGER },
+    updated_by: { type: DataTypes.INTEGER },
+    active: { type: DataTypes.BOOLEAN, defaultValue: true },
+  },
+  { tableName: "employee_insurance_details", schema: "employee", timestamps: true },
+);
+
 module.exports = {
   sequelize,
   User,
@@ -937,4 +970,5 @@ module.exports = {
   PanMasterProfile,
   BankMasterProfile,
   EducationDetailsProfile,
+  EmployeeInsuranceDetails,
 };
